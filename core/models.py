@@ -1,4 +1,3 @@
-
 """
 Модели базы данных.
 SQLite, без ORM — чтобы не тянуть лишние зависимости.
@@ -29,9 +28,11 @@ def init_db():
         CREATE TABLE IF NOT EXISTS companies (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
-            tariff TEXT NOT NULL CHECK(tariff IN ('basic', 'pro')),
-            max_workers INTEGER NOT NULL,
-            max_tasks_per_month INTEGER NOT NULL,
+            tariff TEXT NOT NULL DEFAULT 'basic' CHECK(tariff IN ('basic', 'pro')),
+            max_workers INTEGER NOT NULL DEFAULT 10,
+            max_tasks_per_month INTEGER NOT NULL DEFAULT 500,
+            bot_token TEXT,
+            dispatcher_tg_id TEXT,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
@@ -90,7 +91,9 @@ def init_db():
 
 # ─── Компании ───────────────────────────────────────────────
 
-def create_company(name: str, tariff: str) -> int:
+def create_company(name: str, tariff: str = "basic",
+                   dispatcher_tg_id: str = None,
+                   bot_token: str = None) -> int:
     """Создать компанию. Возвращает id."""
     limits = {
         "basic": {"workers": 10, "tasks": 500},
@@ -99,8 +102,10 @@ def create_company(name: str, tariff: str) -> int:
     lim = limits[tariff]
     conn = get_conn()
     cur = conn.execute(
-        "INSERT INTO companies (name, tariff, max_workers, max_tasks_per_month) VALUES (?, ?, ?, ?)",
-        (name, tariff, lim["workers"], lim["tasks"]),
+        """INSERT INTO companies
+           (name, tariff, max_workers, max_tasks_per_month, bot_token, dispatcher_tg_id)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (name, tariff, lim["workers"], lim["tasks"], bot_token, dispatcher_tg_id),
     )
     conn.commit()
     cid = cur.lastrowid
@@ -113,6 +118,59 @@ def get_company(company_id: int) -> Optional[dict]:
     row = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def get_company_by_token(bot_token: str) -> Optional[dict]:
+    """Найти компанию по токену её бота."""
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM companies WHERE bot_token = ?", (bot_token,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_first_company() -> Optional[dict]:
+    """Первая компания (для теста на себе)."""
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM companies ORDER BY id LIMIT 1").fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def update_company_tariff(company_id: int, tariff: str):
+    """Сменить тариф. Пересчитывает лимиты."""
+    limits = {
+        "basic": {"workers": 10, "tasks": 500},
+        "pro":   {"workers": 30, "tasks": 3000},
+    }
+    lim = limits[tariff]
+    conn = get_conn()
+    conn.execute(
+        """UPDATE companies
+           SET tariff = ?, max_workers = ?, max_tasks_per_month = ?
+           WHERE id = ?""",
+        (tariff, lim["workers"], lim["tasks"], company_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def update_company_dispatcher(company_id: int, dispatcher_tg_id: str):
+    """Сменить диспетчера компании."""
+    conn = get_conn()
+    conn.execute(
+        "UPDATE companies SET dispatcher_tg_id = ? WHERE id = ?",
+        (dispatcher_tg_id, company_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def is_dispatcher(company_id: int, tg_id: str) -> bool:
+    """Проверить, является ли пользователь диспетчером компании."""
+    company = get_company(company_id)
+    if not company:
+        return False
+    return str(company.get("dispatcher_tg_id")) == str(tg_id)
 
 
 # ─── Исполнители ────────────────────────────────────────────
