@@ -24,7 +24,12 @@ async def setup_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     load_dotenv()
     token = os.getenv("TELEGRAM_BOT_TOKEN")
-    if not token: raise ValueError("Нет токена")
+    if not token: raise ValueError("Нет токена TELEGRAM_BOT_TOKEN")
+    
+    # Проверка подключения к БД
+    if not os.getenv("DATABASE_URL"):
+        raise ValueError("Нет переменной DATABASE_URL (строка подключения к Supabase)")
+
     setup_database()
     app = Application.builder().token(token).build()
 
@@ -72,7 +77,7 @@ def main():
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    print("🤖 Бот запущен...")
+    print("🤖 Бот запущен на Render (PostgreSQL)...")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
 if __name__ == "__main__":
