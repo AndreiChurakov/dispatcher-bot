@@ -1,105 +1,65 @@
-"""
-Точка входа. Запускает диспетчерскую.
-"""
-
 import os
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    CallbackQueryHandler,
-    MessageHandler,
-    ConversationHandler,
-    ContextTypes,
-    filters,
-)
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ConversationHandler, ContextTypes, filters
 
 from core.database import setup_database
 from core.models import get_first_company, create_company, is_dispatcher
 from handlers.dispatcher import (
-    start_handler,
-    help_handler,
-    menu_callback_handler,
-    get_client_name,
-    get_address,
-    get_service_type,
-    get_scheduled_at,
-    get_workers_count,
-    get_comment,
-    cancel_handler,
-    CLIENT_NAME,
-    ADDRESS,
-    SERVICE_TYPE,
-    SCHEDULED_AT,
-    WORKERS_COUNT,
-    COMMENT,
+    start_handler, help_handler, menu_callback_handler, get_client_name, get_client_phone,
+    get_address, get_service_type, get_scheduled_at, get_workers_count, get_comment, skip_comment_handler,
+    assign_worker_handler, skip_assignment_handler, add_worker_start, add_worker_name, add_worker_phone,
+    cancel_handler, CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER, ADD_WORKER_NAME, ADD_WORKER_PHONE
 )
-from handlers.worker import (
-    worker_start_handler,
-    worker_tasks_handler,
-    worker_status_handler,
-    worker_photo_handler,
-)
-
+from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
 async def setup_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Одноразовая команда /setup — создаёт тестовую компанию и делает тебя диспетчером."""
     user = update.effective_user
-    company = get_first_company()
-
-    if company:
-        await update.message.reply_text(
-            f"ℹ️ Компания уже настроена: «{company['name']}»\n"
-            f"Диспетчер: {company['dispatcher_tg_id']}\n"
-            f"Тариф: {company['tariff']}"
-        )
+    if get_first_company():
+        await update.message.reply_text("ℹ️ Компания уже настроена.")
         return
-
-    company_id = create_company(
-        name="Моя тестовая компания",
-        tariff="basic",
-        dispatcher_tg_id=str(user.id),
-    )
-    await update.message.reply_text(
-        f"✅ Компания создана (id={company_id}).\n"
-        f"Ты — диспетчер: {user.id}\n\n"
-        f"Теперь нажми /start — увидишь меню диспетчера."
-    )
-
+    create_company(name="Моя тестовая компания", tariff="basic", dispatcher_tg_id=str(user.id))
+    await update.message.reply_text("✅ Компания создана. Ты — диспетчер.")
 
 def main():
-    """Запустить бота."""
     load_dotenv()
     token = os.getenv("TELEGRAM_BOT_TOKEN")
-    if not token:
-        raise ValueError("TELEGRAM_BOT_TOKEN не найден (проверь Secrets в GitHub Actions)")
-
+    if not token: raise ValueError("Нет токена")
     setup_database()
-
     app = Application.builder().token(token).build()
 
-    # ConversationHandler для создания заявки (диспетчер)
     conv_handler = ConversationHandler(
-        entry_points=[CallbackQueryHandler(menu_callback_handler, pattern="^new_task$")],
+        entry_points=[
+            CallbackQueryHandler(menu_callback_handler, pattern="^(new_task|workers_menu|main_menu|help)$"),
+            CallbackQueryHandler(add_worker_start, pattern="^add_worker$"),
+        ],
         states={
             CLIENT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_client_name)],
+            CLIENT_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_client_phone)],
             ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_address)],
             SERVICE_TYPE: [CallbackQueryHandler(get_service_type, pattern="^service_")],
             SCHEDULED_AT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_scheduled_at)],
             WORKERS_COUNT: [CallbackQueryHandler(get_workers_count, pattern="^workers_")],
-            COMMENT: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_comment)],
+            COMMENT: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, get_comment),
+                CallbackQueryHandler(skip_comment_handler, pattern="^skip_comment$")
+            ],
+            CHOOSE_WORKER: [
+                CallbackQueryHandler(assign_worker_handler, pattern="^assign_"),
+                CallbackQueryHandler(skip_assignment_handler, pattern="^skip_assignment$"),
+            ],
+            ADD_WORKER_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_worker_name)],
+            ADD_WORKER_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, add_worker_phone)],
         },
         fallbacks=[CommandHandler("cancel", cancel_handler)],
+        per_message=False
     )
     app.add_handler(conv_handler)
 
-    # Команды
     app.add_handler(CommandHandler("setup", setup_handler))
     app.add_handler(CommandHandler("help", help_handler))
     app.add_handler(CommandHandler("tasks", worker_tasks_handler))
 
-    # Единый /start — сам решает, кто перед ним (диспетчер или исполнитель)
     async def start_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
         company = get_first_company()
@@ -109,14 +69,11 @@ def main():
             await worker_start_handler(update, context)
 
     app.add_handler(CommandHandler("start", start_router))
-
-    # Статусы и фото (исполнитель)
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    print("🤖 Бот запущен. Жду команды...")
+    print("🤖 Бот запущен...")
     app.run_polling(allowed_updates=["message", "callback_query"])
-
 
 if __name__ == "__main__":
     main()
