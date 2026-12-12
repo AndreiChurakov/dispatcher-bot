@@ -1,28 +1,22 @@
 """
 Модели базы данных.
-SQLite, без ORM — чтобы не тянуть лишние зависимости.
-Таблицы: companies, workers, tasks, task_assignments, photos.
+SQLite, без ORM.
 """
 
 import sqlite3
 from datetime import datetime
-from typing import List, Optional, Tuple
-
+from typing import List, Optional
 
 DB_NAME = "dispatcher.db"
 
-
 def get_conn() -> sqlite3.Connection:
-    """Открыть соединение с базой."""
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
-
 def init_db():
-    """Создать таблицы, если их нет."""
     conn = get_conn()
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS companies (
@@ -36,13 +30,24 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        CREATE TABLE IF NOT EXISTS clients (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            phone TEXT NOT NULL,
+            address TEXT NOT NULL,
+            notes TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+        );
+
         CREATE TABLE IF NOT EXISTS workers (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             company_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             phone TEXT,
             tg_id TEXT,
-            vk_id TEXT,
+            status TEXT NOT NULL DEFAULT 'offline',
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
@@ -51,11 +56,15 @@ def init_db():
         CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             company_id INTEGER NOT NULL,
+            client_id INTEGER,
             client_name TEXT NOT NULL,
+            client_phone TEXT,
             address TEXT NOT NULL,
             service_type TEXT NOT NULL,
             scheduled_at TEXT NOT NULL,
             comment TEXT,
+            is_recurring INTEGER DEFAULT 0,
+            recurring_pattern TEXT,
             status TEXT NOT NULL DEFAULT 'new'
                 CHECK(status IN ('new', 'assigned', 'accepted', 'in_progress', 'done', 'cancelled')),
             created_by INTEGER,
@@ -68,7 +77,10 @@ def init_db():
             task_id INTEGER NOT NULL,
             worker_id INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'assigned'
-                CHECK(status IN ('assigned', 'accepted', 'in_progress', 'done')),
+                CHECK(status IN ('assigned', 'accepted', 'rejected', 'in_progress', 'done')),
+            reject_reason TEXT,
+            started_at TEXT,
+            finished_at TEXT,
             assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
             updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -80,6 +92,9 @@ def init_db():
             task_id INTEGER NOT NULL,
             worker_id INTEGER NOT NULL,
             file_id TEXT NOT NULL,
+            category TEXT DEFAULT 'general',
+            geo_lat REAL,
+            geo_lon REAL,
             created_at TEXT NOT NULL DEFAULT (datetime('now')),
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
             FOREIGN KEY (worker_id) REFERENCES workers(id) ON DELETE CASCADE
@@ -88,23 +103,13 @@ def init_db():
     conn.commit()
     conn.close()
 
-
 # ─── Компании ───────────────────────────────────────────────
-
-def create_company(name: str, tariff: str = "basic",
-                   dispatcher_tg_id: str = None,
-                   bot_token: str = None) -> int:
-    """Создать компанию. Возвращает id."""
-    limits = {
-        "basic": {"workers": 10, "tasks": 500},
-        "pro":   {"workers": 30, "tasks": 3000},
-    }
+def create_company(name: str, tariff: str = "basic", dispatcher_tg_id: str = None, bot_token: str = None) -> int:
+    limits = {"basic": {"workers": 10, "tasks": 500}, "pro": {"workers": 30, "tasks": 3000}}
     lim = limits[tariff]
     conn = get_conn()
     cur = conn.execute(
-        """INSERT INTO companies
-           (name, tariff, max_workers, max_tasks_per_month, bot_token, dispatcher_tg_id)
-           VALUES (?, ?, ?, ?, ?, ?)""",
+        "INSERT INTO companies (name, tariff, max_workers, max_tasks_per_month, bot_token, dispatcher_tg_id) VALUES (?, ?, ?, ?, ?, ?)",
         (name, tariff, lim["workers"], lim["tasks"], bot_token, dispatcher_tg_id),
     )
     conn.commit()
@@ -112,81 +117,47 @@ def create_company(name: str, tariff: str = "basic",
     conn.close()
     return cid
 
-
 def get_company(company_id: int) -> Optional[dict]:
     conn = get_conn()
     row = conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
     conn.close()
     return dict(row) if row else None
 
-
-def get_company_by_token(bot_token: str) -> Optional[dict]:
-    """Найти компанию по токену её бота."""
-    conn = get_conn()
-    row = conn.execute("SELECT * FROM companies WHERE bot_token = ?", (bot_token,)).fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-
 def get_first_company() -> Optional[dict]:
-    """Первая компания (для теста на себе)."""
     conn = get_conn()
     row = conn.execute("SELECT * FROM companies ORDER BY id LIMIT 1").fetchone()
     conn.close()
     return dict(row) if row else None
 
-
-def update_company_tariff(company_id: int, tariff: str):
-    """Сменить тариф. Пересчитывает лимиты."""
-    limits = {
-        "basic": {"workers": 10, "tasks": 500},
-        "pro":   {"workers": 30, "tasks": 3000},
-    }
-    lim = limits[tariff]
-    conn = get_conn()
-    conn.execute(
-        """UPDATE companies
-           SET tariff = ?, max_workers = ?, max_tasks_per_month = ?
-           WHERE id = ?""",
-        (tariff, lim["workers"], lim["tasks"], company_id),
-    )
-    conn.commit()
-    conn.close()
-
-
-def update_company_dispatcher(company_id: int, dispatcher_tg_id: str):
-    """Сменить диспетчера компании."""
-    conn = get_conn()
-    conn.execute(
-        "UPDATE companies SET dispatcher_tg_id = ? WHERE id = ?",
-        (dispatcher_tg_id, company_id),
-    )
-    conn.commit()
-    conn.close()
-
-
 def is_dispatcher(company_id: int, tg_id: str) -> bool:
-    """Проверить, является ли пользователь диспетчером компании."""
     company = get_company(company_id)
-    if not company:
-        return False
+    if not company: return False
     return str(company.get("dispatcher_tg_id")) == str(tg_id)
 
+# ─── Клиенты ────────────────────────────────────────────────
+def add_client(company_id: int, name: str, phone: str, address: str, notes: str = None) -> int:
+    conn = get_conn()
+    cur = conn.execute("INSERT INTO clients (company_id, name, phone, address, notes) VALUES (?, ?, ?, ?, ?)",
+                       (company_id, name, phone, address, notes))
+    conn.commit()
+    cid = cur.lastrowid
+    conn.close()
+    return cid
+
+def get_clients(company_id: int) -> List[dict]:
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM clients WHERE company_id = ? ORDER BY name", (company_id,)).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
 
 # ─── Исполнители ────────────────────────────────────────────
-
-def add_worker(company_id: int, name: str, phone: str = None,
-               tg_id: str = None, vk_id: str = None) -> int:
+def add_worker(company_id: int, name: str, phone: str = None, tg_id: str = None) -> int:
     conn = get_conn()
-    cur = conn.execute(
-        "INSERT INTO workers (company_id, name, phone, tg_id, vk_id) VALUES (?, ?, ?, ?, ?)",
-        (company_id, name, phone, tg_id, vk_id),
-    )
+    cur = conn.execute("INSERT INTO workers (company_id, name, phone, tg_id) VALUES (?, ?, ?, ?)", (company_id, name, phone, tg_id))
     conn.commit()
     wid = cur.lastrowid
     conn.close()
     return wid
-
 
 def get_workers(company_id: int, active_only: bool = True) -> List[dict]:
     conn = get_conn()
@@ -198,6 +169,11 @@ def get_workers(company_id: int, active_only: bool = True) -> List[dict]:
     conn.close()
     return [dict(r) for r in rows]
 
+def get_worker(worker_id: int) -> Optional[dict]:
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM workers WHERE id = ?", (worker_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
 
 def get_worker_by_tg(tg_id: str) -> Optional[dict]:
     conn = get_conn()
@@ -205,31 +181,37 @@ def get_worker_by_tg(tg_id: str) -> Optional[dict]:
     conn.close()
     return dict(row) if row else None
 
-
-def get_worker_by_vk(vk_id: str) -> Optional[dict]:
+def link_worker_tg(worker_id: int, tg_id: str):
     conn = get_conn()
-    row = conn.execute("SELECT * FROM workers WHERE vk_id = ?", (vk_id,)).fetchone()
+    conn.execute("UPDATE workers SET tg_id = ? WHERE id = ?", (tg_id, worker_id))
+    conn.commit()
     conn.close()
-    return dict(row) if row else None
 
+def update_worker_status(worker_id: int, status: str):
+    conn = get_conn()
+    conn.execute("UPDATE workers SET status = ? WHERE id = ?", (status, worker_id))
+    conn.commit()
+    conn.close()
+
+def get_worker_tasks_count(worker_id: int) -> int:
+    conn = get_conn()
+    row = conn.execute("SELECT COUNT(*) as cnt FROM task_assignments WHERE worker_id = ? AND status != 'done'", (worker_id,)).fetchone()
+    conn.close()
+    return row['cnt'] if row else 0
 
 # ─── Заявки ─────────────────────────────────────────────────
-
-def create_task(company_id: int, client_name: str, address: str,
-                service_type: str, scheduled_at: str,
-                comment: str = None, created_by: int = None) -> int:
+def create_task(company_id: int, client_name: str, client_phone: str, address: str, service_type: str, scheduled_at: str, comment: str = None, client_id: int = None, created_by: int = None) -> int:
     conn = get_conn()
     cur = conn.execute(
         """INSERT INTO tasks
-           (company_id, client_name, address, service_type, scheduled_at, comment, created_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (company_id, client_name, address, service_type, scheduled_at, comment, created_by),
+           (company_id, client_id, client_name, client_phone, address, service_type, scheduled_at, comment, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (company_id, client_id, client_name, client_phone, address, service_type, scheduled_at, comment, created_by),
     )
     conn.commit()
     tid = cur.lastrowid
     conn.close()
     return tid
-
 
 def get_task(task_id: int) -> Optional[dict]:
     conn = get_conn()
@@ -237,100 +219,65 @@ def get_task(task_id: int) -> Optional[dict]:
     conn.close()
     return dict(row) if row else None
 
-
-def get_company_tasks(company_id: int, status: str = None,
-                      limit: int = 50) -> List[dict]:
-    conn = get_conn()
-    q = "SELECT * FROM tasks WHERE company_id = ?"
-    params: list = [company_id]
-    if status:
-        q += " AND status = ?"
-        params.append(status)
-    q += " ORDER BY created_at DESC LIMIT ?"
-    params.append(limit)
-    rows = conn.execute(q, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
 def update_task_status(task_id: int, status: str):
     conn = get_conn()
     conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
     conn.commit()
     conn.close()
 
-
 # ─── Назначения ─────────────────────────────────────────────
-
 def assign_task(task_id: int, worker_id: int):
     conn = get_conn()
-    conn.execute(
-        "INSERT INTO task_assignments (task_id, worker_id) VALUES (?, ?)",
-        (task_id, worker_id),
-    )
+    conn.execute("INSERT INTO task_assignments (task_id, worker_id) VALUES (?, ?)", (task_id, worker_id))
     conn.execute("UPDATE tasks SET status = 'assigned' WHERE id = ?", (task_id,))
     conn.commit()
     conn.close()
 
-
 def get_assignments(task_id: int) -> List[dict]:
     conn = get_conn()
     rows = conn.execute(
-        """SELECT ta.*, w.name AS worker_name, w.tg_id, w.vk_id
-           FROM task_assignments ta
-           JOIN workers w ON ta.worker_id = w.id
-           WHERE ta.task_id = ?""",
-        (task_id,),
+        """SELECT ta.*, w.name AS worker_name, w.tg_id FROM task_assignments ta
+           JOIN workers w ON ta.worker_id = w.id WHERE ta.task_id = ?""", (task_id,),
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
-
-def update_assignment_status(assignment_id: int, status: str):
+def update_assignment_status(assignment_id: int, status: str, reject_reason: str = None):
     conn = get_conn()
-    conn.execute(
-        """UPDATE task_assignments
-           SET status = ?, updated_at = datetime('now')
-           WHERE id = ?""",
-        (status, assignment_id),
-    )
+    if status == 'accepted':
+        conn.execute("UPDATE task_assignments SET status = ?, updated_at = datetime('now') WHERE id = ?", (status, assignment_id))
+    elif status == 'rejected':
+        conn.execute("UPDATE task_assignments SET status = ?, reject_reason = ?, updated_at = datetime('now') WHERE id = ?", (status, reject_reason, assignment_id))
+    elif status == 'in_progress':
+        conn.execute("UPDATE task_assignments SET status = ?, started_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", (status, assignment_id))
+    elif status == 'done':
+        conn.execute("UPDATE task_assignments SET status = ?, finished_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", (status, assignment_id))
     conn.commit()
     conn.close()
 
-
 def get_worker_active_tasks(worker_id: int) -> List[dict]:
-    """Заявки исполнителя, которые ещё не закрыты."""
     conn = get_conn()
     rows = conn.execute(
         """SELECT t.*, ta.id AS assignment_id, ta.status AS assignment_status
-           FROM tasks t
-           JOIN task_assignments ta ON t.id = ta.task_id
-           WHERE ta.worker_id = ? AND ta.status NOT IN ('done')
-           ORDER BY t.scheduled_at""",
-        (worker_id,),
+           FROM tasks t JOIN task_assignments ta ON t.id = ta.task_id
+           WHERE ta.worker_id = ? AND ta.status NOT IN ('done', 'rejected')
+           ORDER BY t.scheduled_at ASC""", (worker_id,),
     ).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
-
 # ─── Фото ───────────────────────────────────────────────────
-
-def add_photo(task_id: int, worker_id: int, file_id: str) -> int:
+def add_photo(task_id: int, worker_id: int, file_id: str, category: str = 'general', geo_lat: float = None, geo_lon: float = None) -> int:
     conn = get_conn()
-    cur = conn.execute(
-        "INSERT INTO photos (task_id, worker_id, file_id) VALUES (?, ?, ?)",
-        (task_id, worker_id, file_id),
-    )
+    cur = conn.execute("INSERT INTO photos (task_id, worker_id, file_id, category, geo_lat, geo_lon) VALUES (?, ?, ?, ?, ?, ?)",
+                       (task_id, worker_id, file_id, category, geo_lat, geo_lon))
     conn.commit()
     pid = cur.lastrowid
     conn.close()
     return pid
 
-
 def get_task_photos(task_id: int) -> List[dict]:
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT * FROM photos WHERE task_id = ? ORDER BY created_at", (task_id,),
-    ).fetchall()
+    rows = conn.execute("SELECT * FROM photos WHERE task_id = ? ORDER BY created_at", (task_id,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
