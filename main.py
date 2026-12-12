@@ -4,16 +4,19 @@
 
 import os
 from dotenv import load_dotenv
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
     ConversationHandler,
+    ContextTypes,
     filters,
 )
 
 from core.database import setup_database
+from core.models import get_first_company, create_company, is_dispatcher
 from handlers.dispatcher import (
     start_handler,
     help_handler,
@@ -40,21 +43,43 @@ from handlers.worker import (
 )
 
 
+async def setup_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Одноразовая команда /setup — создаёт тестовую компанию и делает тебя диспетчером."""
+    user = update.effective_user
+    company = get_first_company()
+
+    if company:
+        await update.message.reply_text(
+            f"ℹ️ Компания уже настроена: «{company['name']}»\n"
+            f"Диспетчер: {company['dispatcher_tg_id']}\n"
+            f"Тариф: {company['tariff']}"
+        )
+        return
+
+    company_id = create_company(
+        name="Моя тестовая компания",
+        tariff="basic",
+        dispatcher_tg_id=str(user.id),
+    )
+    await update.message.reply_text(
+        f"✅ Компания создана (id={company_id}).\n"
+        f"Ты — диспетчер: {user.id}\n\n"
+        f"Теперь нажми /start — увидишь меню диспетчера."
+    )
+
+
 def main():
     """Запустить бота."""
-    # 1. Загрузить переменные окружения
     load_dotenv()
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
-        raise ValueError("TELEGRAM_BOT_TOKEN не найден в .env")
+        raise ValueError("TELEGRAM_BOT_TOKEN не найден (проверь Secrets в GitHub Actions)")
 
-    # 2. Инициализировать базу данных
     setup_database()
 
-    # 3. Создать приложение
     app = Application.builder().token(token).build()
 
-    # 4. ConversationHandler для создания заявки (диспетчер)
+    # ConversationHandler для создания заявки (диспетчер)
     conv_handler = ConversationHandler(
         entry_points=[CallbackQueryHandler(menu_callback_handler, pattern="^new_task$")],
         states={
@@ -69,17 +94,26 @@ def main():
     )
     app.add_handler(conv_handler)
 
-    # 5. Обработчики диспетчера
-    app.add_handler(CommandHandler("start", start_handler))
+    # Команды
+    app.add_handler(CommandHandler("setup", setup_handler))
     app.add_handler(CommandHandler("help", help_handler))
-
-    # 6. Обработчики исполнителя
-    app.add_handler(CommandHandler("start", worker_start_handler))
     app.add_handler(CommandHandler("tasks", worker_tasks_handler))
+
+    # Единый /start — сам решает, кто перед ним (диспетчер или исполнитель)
+    async def start_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user = update.effective_user
+        company = get_first_company()
+        if company and is_dispatcher(company["id"], str(user.id)):
+            await start_handler(update, context)
+        else:
+            await worker_start_handler(update, context)
+
+    app.add_handler(CommandHandler("start", start_router))
+
+    # Статусы и фото (исполнитель)
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    # 7. Запустить
     print("🤖 Бот запущен. Жду команды...")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
