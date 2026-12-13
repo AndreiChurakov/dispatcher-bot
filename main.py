@@ -1,4 +1,6 @@
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ConversationHandler, ContextTypes, filters
@@ -13,6 +15,20 @@ from handlers.dispatcher import (
 )
 from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
+# --- Заглушка для Render (чтобы он видел открытый порт и не выдавал Timed Out) ---
+def run_dummy_server():
+    port = int(os.environ.get("PORT", 10000))
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"OK")
+        def log_message(self, format, *args):
+            pass  # отключаем логи, чтобы не засорять консоль
+    server = HTTPServer(("0.0.0.0", port), Handler)
+    server.serve_forever()
+# ---------------------------------------------------------------------------------
+
 async def setup_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if get_first_company():
@@ -26,9 +42,11 @@ def main():
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token: raise ValueError("Нет токена TELEGRAM_BOT_TOKEN")
     
-    # Проверка подключения к БД
     if not os.getenv("DATABASE_URL"):
         raise ValueError("Нет переменной DATABASE_URL (строка подключения к Supabase)")
+
+    # Запускаем заглушку порта в фоновом потоке
+    threading.Thread(target=run_dummy_server, daemon=True).start()
 
     setup_database()
     app = Application.builder().token(token).build()
@@ -77,7 +95,7 @@ def main():
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    print("🤖 Бот запущен на Render (PostgreSQL)...")
+    print("🤖 Бот запущен на Render (PostgreSQL) с заглушкой порта...")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
 if __name__ == "__main__":
