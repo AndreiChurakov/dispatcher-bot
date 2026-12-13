@@ -149,6 +149,15 @@ def add_client(company_id: int, name: str, phone: str, address: str, notes: str 
     conn.close()
     return cid
 
+def get_clients(company_id: int) -> List[dict]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM clients WHERE company_id = %s ORDER BY name", (company_id,))
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return [dict(r) for r in rows]
+
 # ─── Исполнители ────────────────────────────────────────────
 def add_worker(company_id: int, name: str, phone: str = None, tg_id: str = None) -> int:
     conn = get_conn()
