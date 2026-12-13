@@ -2,7 +2,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from dotenv import load_dotenv
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ConversationHandler, ContextTypes, filters
 
 from core.database import setup_database
@@ -11,11 +11,10 @@ from handlers.dispatcher import (
     start_handler, help_handler, menu_callback_handler, get_client_name, get_client_phone,
     get_address, get_service_type, get_scheduled_at, get_workers_count, get_comment, skip_comment_handler,
     assign_worker_handler, skip_assignment_handler, add_worker_start, add_worker_name, add_worker_phone,
-    cancel_handler, setup_callback, CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER, ADD_WORKER_NAME, ADD_WORKER_PHONE
+    cancel_handler, CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER, ADD_WORKER_NAME, ADD_WORKER_PHONE
 )
 from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
-# --- Заглушка для Render ---
 def run_dummy_server():
     port = int(os.environ.get("PORT", 10000))
     class Handler(BaseHTTPRequestHandler):
@@ -27,7 +26,6 @@ def run_dummy_server():
             pass
     server = HTTPServer(("0.0.0.0", port), Handler)
     server.serve_forever()
-# ---------------------------
 
 def main():
     load_dotenv()
@@ -41,12 +39,40 @@ def main():
     setup_database()
     app = Application.builder().token(token).build()
 
-    # ConversationHandler для всего
+    # Объявляем setup_callback ЛОКАЛЬНО, чтобы не было циклического импорта
+    async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        query = update.callback_query
+        await query.answer()
+        user = update.effective_user
+        if get_first_company():
+            await query.message.reply_text("ℹ️ Компания уже создана. Нажми /start.")
+            return ConversationHandler.END
+        create_company(name="Моя тестовая компания", tariff="basic", dispatcher_tg_id=str(user.id))
+        await query.message.reply_text("✅ Компания создана! Нажми /start, чтобы увидеть меню.")
+        return ConversationHandler.END
+
+    async def start_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        user = update.effective_user
+        company = get_first_company()
+        
+        if not company:
+            await update.message.reply_text(
+                "👋 Привет! Я — диспетчерская.\n\n"
+                "Похоже, ты здесь впервые. Нажми кнопку ниже, чтобы создать свою компанию и стать диспетчером.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Настроить компанию", callback_data="setup_company")]])
+            )
+            return
+
+        if is_dispatcher(company["id"], str(user.id)):
+            await start_handler(update, context)
+        else:
+            await worker_start_handler(update, context)
+
     conv_handler = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(menu_callback_handler, pattern="^(new_task|workers_menu|main_menu|help)$"),
             CallbackQueryHandler(add_worker_start, pattern="^add_worker$"),
-            CallbackQueryHandler(setup_callback, pattern="^setup_company$"), # Кнопка настройки
+            CallbackQueryHandler(setup_callback, pattern="^setup_company$"),
         ],
         states={
             CLIENT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_client_name)],
@@ -74,26 +100,7 @@ def main():
     app.add_handler(CommandHandler("start", start_router))
     app.add_handler(CommandHandler("help", help_handler))
     app.add_handler(CommandHandler("tasks", worker_tasks_handler))
-
-    async def start_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        user = update.effective_user
-        company = get_first_company()
-        
-        if not company:
-            # Если компании нет — показываем кнопку настройки прямо в /start
-            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-            await update.message.reply_text(
-                "👋 Привет! Я — диспетчерская.\n\n"
-                "Похоже, ты здесь впервые. Нажми кнопку ниже, чтобы создать свою компанию и стать диспетчером.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Настроить компанию", callback_data="setup_company")]])
-            )
-            return
-
-        if is_dispatcher(company["id"], str(user.id)):
-            await start_handler(update, context)
-        else:
-            await worker_start_handler(update, context)
-
+    
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
