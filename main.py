@@ -15,6 +15,7 @@ from handlers.dispatcher import (
 )
 from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
+# --- Заглушка для Render (теперь поддерживает и GET, и HEAD для UptimeRobot) ---
 def run_dummy_server():
     port = int(os.environ.get("PORT", 10000))
     class Handler(BaseHTTPRequestHandler):
@@ -22,10 +23,14 @@ def run_dummy_server():
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"OK")
+        def do_HEAD(self):
+            self.send_response(200)
+            self.end_headers()
         def log_message(self, format, *args):
-            pass
+            pass  # отключаем логи
     server = HTTPServer(("0.0.0.0", port), Handler)
     server.serve_forever()
+# ---------------------------------------------------------------------------------
 
 def main():
     load_dotenv()
@@ -104,7 +109,7 @@ def main():
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    print("🤖 Бот запущен на Render (PostgreSQL) с заглушкой порта...")
+    print("🤖 Бот запущен на Render (PostgreSQL) с заглушкой порта (GET+HEAD)...")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
 if __name__ == "__main__":
