@@ -7,16 +7,29 @@ from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, Call
 
 from core.models import (
     get_first_company, create_task, get_workers, add_worker, get_worker,
-    get_worker_tasks_count, assign_task, add_client, get_clients
+    get_worker_tasks_count, assign_task, add_client, get_clients, create_company
 )
 
-# Состояния для создания заявки
+# Состояния
 (
     CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER
 ) = range(8)
 
-# Состояния для добавления исполнителя
 ADD_WORKER_NAME, ADD_WORKER_PHONE = range(100, 102)
+
+async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработка кнопки создания компании."""
+    query = update.callback_query
+    await query.answer()
+    
+    user = update.effective_user
+    if get_first_company():
+        await query.message.reply_text("ℹ️ Компания уже создана. Нажми /start.")
+        return ConversationHandler.END
+        
+    create_company(name="Моя тестовая компания", tariff="basic", dispatcher_tg_id=str(user.id))
+    await query.message.reply_text("✅ Компания создана! Нажми /start, чтобы увидеть меню.")
+    return ConversationHandler.END
 
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -134,7 +147,11 @@ async def show_workers_for_assignment(update: Update, context: ContextTypes.DEFA
     online_workers = [w for w in workers if w.get("status") == "online"] or workers
 
     if not online_workers:
-        await (query.message if query else update.message).reply_text("⚠️ Нет исполнителей. Добавьте их через меню «👥 Исполнители».")
+        text = f"✅ Заявка #{context.user_data['new_task_id']} создана.\n\n⚠️ В системе нет исполнителей. Сначала добавьте их через меню «👥 Исполнители»."
+        if query:
+            await query.message.reply_text(text)
+        else:
+            await update.message.reply_text(text)
         return ConversationHandler.END
 
     keyboard = []
