@@ -45,14 +45,6 @@ def main():
     setup_database()
     app = Application.builder().token(token).build()
 
-    # --- ДИАГНОСТИКА: ловит ВСЕ нажатия кнопок и пишет в лог ---
-    async def debug_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        query = update.callback_query
-        print(f"DEBUG получен callback: {query.data}")
-        await query.answer()
-    app.add_handler(CallbackQueryHandler(debug_callback))
-    # ------------------------------------------------------------
-
     async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
         await query.answer()
