@@ -11,11 +11,11 @@ from handlers.dispatcher import (
     start_handler, help_handler, menu_callback_handler, get_client_name, get_client_phone,
     get_address, get_service_type, get_scheduled_at, get_workers_count, get_comment, skip_comment_handler,
     assign_worker_handler, skip_assignment_handler, add_worker_start, add_worker_name, add_worker_phone,
-    cancel_handler, CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER, ADD_WORKER_NAME, ADD_WORKER_PHONE
+    cancel_handler, workers_menu, list_workers_handler, delete_worker_menu, delete_worker_confirm,
+    CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER, ADD_WORKER_NAME, ADD_WORKER_PHONE
 )
 from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
-# --- Заглушка для Render (теперь поддерживает и GET, и HEAD для UptimeRobot) ---
 def run_dummy_server():
     port = int(os.environ.get("PORT", 10000))
     class Handler(BaseHTTPRequestHandler):
@@ -27,10 +27,9 @@ def run_dummy_server():
             self.send_response(200)
             self.end_headers()
         def log_message(self, format, *args):
-            pass  # отключаем логи
+            pass
     server = HTTPServer(("0.0.0.0", port), Handler)
     server.serve_forever()
-# ---------------------------------------------------------------------------------
 
 def main():
     load_dotenv()
@@ -44,7 +43,6 @@ def main():
     setup_database()
     app = Application.builder().token(token).build()
 
-    # Объявляем setup_callback ЛОКАЛЬНО, чтобы не было циклического импорта
     async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
         await query.answer()
@@ -78,6 +76,9 @@ def main():
             CallbackQueryHandler(menu_callback_handler, pattern="^(new_task|workers_menu|main_menu|help)$"),
             CallbackQueryHandler(add_worker_start, pattern="^add_worker$"),
             CallbackQueryHandler(setup_callback, pattern="^setup_company$"),
+            CallbackQueryHandler(list_workers_handler, pattern="^list_workers$"),
+            CallbackQueryHandler(delete_worker_menu, pattern="^delete_worker_menu$"),
+            CallbackQueryHandler(delete_worker_confirm, pattern="^delete_worker_"),
         ],
         states={
             CLIENT_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_client_name)],
@@ -109,7 +110,7 @@ def main():
     app.add_handler(CallbackQueryHandler(worker_status_handler, pattern="^(accept_|in_progress_|done_)"))
     app.add_handler(MessageHandler(filters.PHOTO, worker_photo_handler))
 
-    print("🤖 Бот запущен на Render (PostgreSQL) с заглушкой порта (GET+HEAD)...")
+    print("🤖 Бот запущен на Render (PostgreSQL) с заглушкой порта...")
     app.run_polling(allowed_updates=["message", "callback_query"])
 
 if __name__ == "__main__":
