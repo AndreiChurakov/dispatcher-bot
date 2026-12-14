@@ -7,22 +7,25 @@ from telegram.ext import ContextTypes, ConversationHandler, CommandHandler, Call
 
 from core.models import (
     get_first_company, create_task, get_workers, add_worker, get_worker,
-    get_worker_tasks_count, assign_task, add_client, get_clients
+    get_worker_tasks_count, assign_task, add_client, get_clients, get_company,
+    get_workers_count, update_worker_status, get_worker_active_tasks
 )
 
+# Состояния для создания заявки
 (
     CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER
 ) = range(8)
 
+# Состояния для добавления исполнителя
 ADD_WORKER_NAME, ADD_WORKER_PHONE = range(100, 102)
+
+# ─── Главное меню ───────────────────────────────────────────
 
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     keyboard = [
         [InlineKeyboardButton("➕ Новая заявка", callback_data="new_task")],
-        [InlineKeyboardButton("📋 Мои заявки", callback_data="my_tasks")],
         [InlineKeyboardButton("👥 Исполнители", callback_data="workers_menu")],
-        [InlineKeyboardButton("❓ Помощь", callback_data="help")],
     ]
     await update.message.reply_text(f"👋 Привет, {user.first_name}!\nВыбери действие:", reply_markup=InlineKeyboardMarkup(keyboard))
 
@@ -36,28 +39,19 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
     if query.data == "new_task":
         await query.message.reply_text("➕ **Создание заявки**\n\nВведите имя клиента:")
         return CLIENT_NAME
-    elif query.data == "my_tasks":
-        await query.message.reply_text("📋 Список заявок (в разработке)")
-        return ConversationHandler.END
     elif query.data == "workers_menu":
-        keyboard = [
-            [InlineKeyboardButton("➕ Добавить сотрудника", callback_data="add_worker")],
-            [InlineKeyboardButton("📋 Список сотрудников", callback_data="list_workers")],
-            [InlineKeyboardButton("⬅️ Назад в меню", callback_data="main_menu")],
-        ]
-        await query.message.reply_text("👥 **Управление исполнителями:**", reply_markup=InlineKeyboardMarkup(keyboard))
+        await workers_menu(update, context)
         return ConversationHandler.END
     elif query.data == "main_menu":
         await start_handler(update, context)
         return ConversationHandler.END
-    elif query.data == "help":
-        await help_handler(update, context)
-        return ConversationHandler.END
     return ConversationHandler.END
+
+# ─── Создание заявки ────────────────────────────────────────
 
 async def get_client_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["client_name"] = update.message.text
-    await update.message.reply_text("📱 Введите номер телефона клиента (например, +79991234567):")
+    await update.message.reply_text("📱 Введите номер телефона клиента:")
     return CLIENT_PHONE
 
 async def get_client_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -93,7 +87,7 @@ async def get_workers_count(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     context.user_data["workers_count"] = query.data.replace("workers_", "")
-    await query.message.reply_text("💬 Комментарий (необязательно). Напишите текст или нажмите кнопку:", 
+    await query.message.reply_text("💬 Комментарий (необязательно).", 
                                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏭ Пропустить", callback_data="skip_comment")]]))
     return COMMENT
 
@@ -132,7 +126,7 @@ async def show_workers_for_assignment(update: Update, context: ContextTypes.DEFA
     online_workers = [w for w in workers if w.get("status") == "online"] or workers
 
     if not online_workers:
-        text = f"✅ Заявка #{context.user_data['new_task_id']} создана.\n\n⚠️ В системе нет исполнителей. Сначала добавьте их через меню «👥 Исполнители»."
+        text = f"✅ Заявка #{context.user_data['new_task_id']} создана.\n\n⚠️ В системе нет исполнителей. Добавьте их через меню «👥 Исполнители»."
         if query:
             await query.message.reply_text(text)
         else:
@@ -173,10 +167,42 @@ async def skip_assignment_handler(update: Update, context: ContextTypes.DEFAULT_
     context.user_data.clear()
     return ConversationHandler.END
 
+# ─── Управление исполнителями ───────────────────────────────
+
+async def workers_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    
+    company = get_first_company()
+    count = get_workers_count(company["id"])
+    max_allowed = company["max_workers"]
+    
+    keyboard = [
+        [InlineKeyboardButton("➕ Добавить сотрудника", callback_data="add_worker")],
+        [InlineKeyboardButton(f"📋 Список ({count}/{max_allowed})", callback_data="list_workers")],
+        [InlineKeyboardButton("🗑 Удалить сотрудника", callback_data="delete_worker_menu")],
+        [InlineKeyboardButton("⬅️ Назад в меню", callback_data="main_menu")],
+    ]
+    await query.message.reply_text(f"👥 **Управление исполнителями**\nТариф: {company['tariff'].upper()}\nМест: {count} из {max_allowed}", reply_markup=InlineKeyboardMarkup(keyboard))
+
 async def add_worker_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    await query.message.reply_text("👤 Введите имя нового сотрудника:")
+    
+    company = get_first_company()
+    current_count = get_workers_count(company["id"])
+    max_allowed = company["max_workers"]
+    
+    if current_count >= max_allowed:
+        await query.message.reply_text(
+            f"⚠️ **Достигнут лимит тарифа!**\n\n"
+            f"У вас тариф **{company['tariff'].upper()}** (максимум {max_allowed} сотрудников).\n"
+            f"Сейчас в системе: {current_count}.\n\n"
+            f"Чтобы добавить больше, перейдите на тариф Про (10 чел.) или Бизнес (25 чел.)."
+        )
+        return ConversationHandler.END
+    
+    await query.message.reply_text(f"👤 Введите имя нового сотрудника (всего: {current_count}/{max_allowed}):")
     return ADD_WORKER_NAME
 
 async def add_worker_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -194,6 +220,57 @@ async def add_worker_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(f"✅ Сотрудник **{name}** добавлен.\nСсылка для него:\n`{invite_link}`", parse_mode="Markdown")
     context.user_data.clear()
     return ConversationHandler.END
+
+async def list_workers_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    company = get_first_company()
+    workers = get_workers(company["id"])
+    
+    if not workers:
+        await query.message.reply_text("📋 Список сотрудников пуст.")
+        return
+        
+    text = "📋 **Список сотрудников:**\n\n"
+    for w in workers:
+        status = "🟢 Онлайн" if w.get("status") == "online" else "⚪️ Офлайн"
+        cnt = get_worker_tasks_count(w["id"])
+        text += f"• {w['name']} — {status} (задач: {cnt})\n"
+        
+    await query.message.reply_text(text)
+
+async def delete_worker_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    company = get_first_company()
+    workers = get_workers(company["id"])
+    
+    if not workers:
+        await query.message.reply_text("📋 Список сотрудников пуст.")
+        return
+        
+    keyboard = []
+    for w in workers:
+        keyboard.append([InlineKeyboardButton(f"❌ {w['name']}", callback_data=f"delete_worker_{w['id']}")])
+    keyboard.append([InlineKeyboardButton("⬅️ Назад", callback_data="workers_menu")])
+    
+    await query.message.reply_text("Кого удалить? (он не будет удален из базы, но перестанет занимать место в тарифе):", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def delete_worker_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    worker_id = int(query.data.split("_")[2])
+    worker = get_worker(worker_id)
+    
+    from core.models import get_conn
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("UPDATE workers SET is_active = 0 WHERE id = %s", (worker_id,))
+    conn.commit()
+    cur.close()
+    conn.close()
+    
+    await query.edit_message_text(f"🗑 Сотрудник **{worker['name']}** деактивирован. Место в тарифе освобождено.")
 
 async def cancel_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
