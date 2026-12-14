@@ -11,15 +11,11 @@ from core.models import (
     get_workers_count, update_worker_status, get_worker_active_tasks
 )
 
-# Состояния для создания заявки
 (
     CLIENT_NAME, CLIENT_PHONE, ADDRESS, SERVICE_TYPE, SCHEDULED_AT, WORKERS_COUNT, COMMENT, CHOOSE_WORKER
 ) = range(8)
 
-# Состояния для добавления исполнителя
 ADD_WORKER_NAME, ADD_WORKER_PHONE = range(100, 102)
-
-# ─── Главное меню ───────────────────────────────────────────
 
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -40,14 +36,13 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         await query.message.reply_text("➕ **Создание заявки**\n\nВведите имя клиента:")
         return CLIENT_NAME
     elif query.data == "workers_menu":
+        print("DEBUG: menu_callback -> workers_menu")
         await workers_menu(update, context)
         return ConversationHandler.END
     elif query.data == "main_menu":
         await start_handler(update, context)
         return ConversationHandler.END
     return ConversationHandler.END
-
-# ─── Создание заявки ────────────────────────────────────────
 
 async def get_client_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["client_name"] = update.message.text
@@ -167,9 +162,8 @@ async def skip_assignment_handler(update: Update, context: ContextTypes.DEFAULT_
     context.user_data.clear()
     return ConversationHandler.END
 
-# ─── Управление исполнителями ───────────────────────────────
-
 async def workers_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    print("DEBUG: workers_menu CALLED")
     query = update.callback_query
     await query.answer()
     
@@ -216,7 +210,7 @@ async def add_worker_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
     company = get_first_company()
     worker_id = add_worker(company["id"], name, phone)
     
-    invite_link = f"https://t.me/YourBotUsername?start=worker_{worker_id}"
+    invite_link = f"https://t.me/dispatcher_cleaning_bot?start=worker_{worker_id}"
     await update.message.reply_text(f"✅ Сотрудник **{name}** добавлен.\nСсылка для него:\n`{invite_link}`", parse_mode="Markdown")
     context.user_data.clear()
     return ConversationHandler.END
