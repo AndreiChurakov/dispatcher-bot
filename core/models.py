@@ -23,11 +23,13 @@ def init_db():
         CREATE TABLE IF NOT EXISTS companies (
             id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
-            tariff TEXT NOT NULL DEFAULT 'basic' CHECK(tariff IN ('basic', 'pro')),
-            max_workers INTEGER NOT NULL DEFAULT 10,
-            max_tasks_per_month INTEGER NOT NULL DEFAULT 500,
+            tariff TEXT NOT NULL DEFAULT 'basic' CHECK(tariff IN ('basic', 'pro', 'business')),
+            max_workers INTEGER NOT NULL DEFAULT 5,
+            max_tasks_per_month INTEGER NOT NULL DEFAULT 150,
             bot_token TEXT,
             dispatcher_tg_id TEXT,
+            paid_until DATE,
+            last_payment_date TIMESTAMP,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -65,7 +67,7 @@ def init_db():
             is_recurring INTEGER DEFAULT 0,
             recurring_pattern TEXT,
             status TEXT NOT NULL DEFAULT 'new'
-                CHECK(status IN ('new', 'assigned', 'accepted', 'in_progress', 'done', 'cancelled')),
+                CHECK(status IN ('new', 'assigned', 'accepted', 'in_progress', 'done', 'cancelled', 'paid')),
             created_by INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -100,8 +102,14 @@ def init_db():
 
 # ─── Компании ───────────────────────────────────────────────
 def create_company(name: str, tariff: str = "basic", dispatcher_tg_id: str = None, bot_token: str = None) -> int:
-    limits = {"basic": {"workers": 10, "tasks": 500}, "pro": {"workers": 30, "tasks": 3000}}
-    lim = limits[tariff]
+    # Настройки лимитов для каждого тарифа
+    limits = {
+        "basic": {"workers": 5, "tasks": 150},
+        "pro": {"workers": 10, "tasks": 500},
+        "business": {"workers": 25, "tasks": 1500}
+    }
+    lim = limits.get(tariff, limits["basic"])
+    
     conn = get_conn()
     cur = conn.cursor()
     cur.execute(
@@ -136,6 +144,19 @@ def is_dispatcher(company_id: int, tg_id: str) -> bool:
     company = get_company(company_id)
     if not company: return False
     return str(company.get("dispatcher_tg_id")) == str(tg_id)
+
+def update_company_tariff(company_id: int, tariff: str):
+    limits = {"basic": {"workers": 5, "tasks": 150}, "pro": {"workers": 10, "tasks": 500}, "business": {"workers": 25, "tasks": 1500}}
+    lim = limits.get(tariff, limits["basic"])
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE companies SET tariff = %s, max_workers = %s, max_tasks_per_month = %s WHERE id = %s",
+        (tariff, lim["workers"], lim["tasks"], company_id),
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
 
 # ─── Клиенты ────────────────────────────────────────────────
 def add_client(company_id: int, name: str, phone: str, address: str, notes: str = None) -> int:
@@ -181,6 +202,15 @@ def get_workers(company_id: int, active_only: bool = True) -> List[dict]:
     cur.close()
     conn.close()
     return [dict(r) for r in rows]
+
+def get_workers_count(company_id: int) -> int:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) as cnt FROM workers WHERE company_id = %s AND is_active = 1", (company_id,))
+    row = cur.fetchone()
+    cur.close()
+    conn.close()
+    return row['cnt'] if row else 0
 
 def get_worker(worker_id: int) -> Optional[dict]:
     conn = get_conn()
