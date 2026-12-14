@@ -16,6 +16,7 @@ from handlers.dispatcher import (
 )
 from handlers.worker import worker_start_handler, worker_tasks_handler, worker_status_handler, worker_photo_handler
 
+# --- Заглушка для Render (GET + HEAD) ---
 def run_dummy_server():
     port = int(os.environ.get("PORT", 10000))
     class Handler(BaseHTTPRequestHandler):
@@ -30,6 +31,7 @@ def run_dummy_server():
             pass
     server = HTTPServer(("0.0.0.0", port), Handler)
     server.serve_forever()
+# ----------------------------------------
 
 def main():
     load_dotenv()
@@ -42,6 +44,14 @@ def main():
     threading.Thread(target=run_dummy_server, daemon=True).start()
     setup_database()
     app = Application.builder().token(token).build()
+
+    # --- ДИАГНОСТИКА: ловит ВСЕ нажатия кнопок и пишет в лог ---
+    async def debug_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        query = update.callback_query
+        print(f"DEBUG получен callback: {query.data}")
+        await query.answer()
+    app.add_handler(CallbackQueryHandler(debug_callback))
+    # ------------------------------------------------------------
 
     async def setup_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
